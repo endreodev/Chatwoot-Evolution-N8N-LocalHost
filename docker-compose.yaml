@@ -1,0 +1,199 @@
+services:
+  # TRAEFIK - Proxy Reverso
+  traefik:
+    image: traefik:latest
+    container_name: traefik
+    command:
+      - "--log.level=INFO"
+      - "--api.dashboard=true"
+      - "--api.insecure=true"
+      - "--providers.docker=true"
+      - "--providers.docker.exposedbydefault=false"
+      - "--entrypoints.web.address=:80"
+    ports:
+      - "80:80"
+      - "8080:8080"
+    volumes:
+      - "/var/run/docker.sock:/var/run/docker.sock:ro"
+    networks:
+      - app_network
+
+  # POSTGRESQL
+  postgres:
+    image: ankane/pgvector:latest
+    container_name: postgres
+    environment:
+      POSTGRES_DB: chatwoot
+      POSTGRES_USER: chatwoot
+      POSTGRES_PASSWORD: chatwoot123
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    networks:
+      - app_network
+
+  # REDIS
+  redis:
+    image: redis:alpine
+    container_name: redis
+    volumes:
+      - redis_data:/data
+    networks:
+      - app_network
+
+  # CHATWOOT
+  chatwoot:
+    image: chatwoot/chatwoot:latest
+    container_name: chatwoot
+    entrypoint: docker/entrypoints/rails.sh
+    command: sh -c "bundle exec rake db:chatwoot_prepare && bundle exec rails s -p 3000 -b 0.0.0.0"
+    ports:
+      - "3000:3000"
+    depends_on:
+      - postgres
+      - redis
+    networks:
+      - app_network
+    volumes:
+      - chatwoot_data:/app/storage
+    environment:
+      NODE_ENV: production
+      RAILS_ENV: production
+      INSTALLATION_ENV: docker
+      SECRET_KEY_BASE: local-development-key-123
+      FRONTEND_URL: http://localhost:3000
+      DEFAULT_LOCALE: pt_BR
+      FORCE_SSL: "false"
+      REDIS_URL: redis://redis:6379
+      ENABLE_ACCOUNT_SINGNUP: "true"
+      POSTGRES_HOST: postgres
+      POSTGRES_DATABASE: chatwoot
+      POSTGRES_USERNAME: chatwoot
+      POSTGRES_PASSWORD: chatwoot123
+      ACTIVE_STORAGE_SERVICE: local
+    labels:
+      - traefik.enable=true
+      - traefik.http.routers.chatwoot.rule=Host(`localhost`)
+      - traefik.http.routers.chatwoot.entrypoints=web
+      - traefik.http.services.chatwoot.loadbalancer.server.port=3000
+
+  # CHATWOOT WORKER
+  chatwoot_worker:
+    image: chatwoot/chatwoot:latest
+    container_name: chatwoot_worker
+    command: bundle exec sidekiq -C config/sidekiq.yml
+    depends_on:
+      - postgres
+      - redis
+    networks:
+      - app_network
+    volumes:
+      - chatwoot_data:/app/storage
+    environment:
+      NODE_ENV: production
+      RAILS_ENV: production
+      INSTALLATION_ENV: docker
+      SECRET_KEY_BASE: local-development-key-123
+      FRONTEND_URL: http://localhost:3000
+      DEFAULT_LOCALE: pt_BR
+      FORCE_SSL: "false"
+      REDIS_URL: redis://redis:6379
+      ENABLE_ACCOUNT_SINGNUP: "true"
+      POSTGRES_HOST: postgres
+      POSTGRES_DATABASE: chatwoot
+      POSTGRES_USERNAME: chatwoot
+      POSTGRES_PASSWORD: chatwoot123
+      ACTIVE_STORAGE_SERVICE: local
+
+  # EVOLUTION API
+  evolution:
+    image: atendai/evolution-api:v2.1.1
+    container_name: evolution
+    ports:
+      - "8081:8080"
+    depends_on:
+      - postgres
+      - redis
+    networks:
+      - app_network
+    volumes:
+      - evolution_data:/evolution/instances
+    environment:
+      - SERVER_URL=http://localhost:8081
+      - DEL_INSTANCE=false
+      - DATABASE_ENABLED=true
+      - DATABASE_PROVIDER=postgresql
+      - DATABASE_CONNECTION_URI=postgresql://chatwoot:chatwoot123@postgres:5432/evolutionapi
+      - DATABASE_SAVE_DATA_INSTANCE=true
+      - DATABASE_SAVE_DATA_NEW_MESSAGE=true
+      - DATABASE_SAVE_MESSAGE_UPDATE=true
+      - DATABASE_SAVE_DATA_CONTACTS=true
+      - DATABASE_SAVE_DATA_CHATS=true
+      - DATABASE_SAVE_DATA_LABELS=true
+      - DATABASE_SAVE_DATA_HISTORIC=true
+      - DATABASE_CONNECTION_CLIENT_NAME=evolution_v2
+      - RABBITMQ_ENABLED=false
+      - CACHE_REDIS_ENABLED=true
+      - CACHE_REDIS_URI=redis://redis:6379/1
+      - CACHE_REDIS_PREFIX_KEY=evolution_v2
+      - CACHE_REDIS_SAVE_INSTANCES=false
+      - CACHE_LOCAL_ENABLED=false
+      - CHATWOOT_ENABLED=true
+      - CONFIG_SESSION_PHONE_VERSION=2.3000.1023204200
+      - S3_ENABLED=false
+      - AUTHENTICATION_API_KEY=local-development-api-key-123
+    labels:
+      - traefik.enable=true
+      - traefik.http.routers.evolution.rule=Host(`localhost`) && PathPrefix(`/evolution`)
+      - traefik.http.routers.evolution.entrypoints=web
+      - traefik.http.services.evolution.loadbalancer.server.port=8080
+      - traefik.http.middlewares.evolution-strip.stripprefix.prefixes=/evolution
+      - traefik.http.routers.evolution.middlewares=evolution-strip
+
+  # N8N
+  n8n:
+    image: n8nio/n8n:latest
+    container_name: n8n
+    ports:
+      - "5678:5678"
+    depends_on:
+      - postgres
+    networks:
+      - app_network
+    volumes:
+      - n8n_data:/home/node/.n8n
+    environment:
+      - N8N_BASIC_AUTH_ACTIVE=false
+      - N8N_HOST=localhost
+      - N8N_PORT=5678
+      - N8N_PROTOCOL=http
+      - WEBHOOK_URL=http://localhost:5678/
+      - GENERIC_TIMEZONE=America/Sao_Paulo
+      - N8N_DEFAULT_LOCALE=pt-BR
+      - DB_TYPE=postgresdb
+      - DB_POSTGRESDB_HOST=postgres
+      - DB_POSTGRESDB_PORT=5432
+      - DB_POSTGRESDB_DATABASE=n8n
+      - DB_POSTGRESDB_USER=chatwoot
+      - DB_POSTGRESDB_PASSWORD=chatwoot123
+      - N8N_ENCRYPTION_KEY=local-n8n-encryption-key-123
+      - N8N_USER_MANAGEMENT_DISABLED=true
+      - N8N_LOG_LEVEL=info
+      - N8N_METRICS=false
+    labels:
+      - traefik.enable=true
+      - traefik.http.routers.n8n.rule=Host(`localhost`) && PathPrefix(`/n8n`)
+      - traefik.http.routers.n8n.entrypoints=web
+      - traefik.http.services.n8n.loadbalancer.server.port=5678
+      - traefik.http.middlewares.n8n-strip.stripprefix.prefixes=/n8n
+      - traefik.http.routers.n8n.middlewares=n8n-strip
+
+networks:
+  app_network:
+    driver: bridge
+
+volumes:
+  postgres_data:
+  redis_data:
+  chatwoot_data:
+  evolution_data:
+  n8n_data:
